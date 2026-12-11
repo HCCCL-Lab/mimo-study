@@ -7,6 +7,7 @@ const fail = (message, status = 400) => { throw Object.assign(new Error(message)
 const now = () => new Date().toISOString();
 const hash = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), b => b.toString(16).padStart(2, '0')).join('');
 const secret = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+const shortSecret = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replaceAll('+','-').replaceAll('/','_');
 const uuid = value => typeof value === 'string' && /^[0-9a-f-]{36}$/i.test(value);
 const text = (value, min, max) => typeof value === 'string' && value.trim().length >= min && value.length <= max;
 const validNeptun = value => typeof value === 'string' && value.length <= 80 && /^(?:[A-Z0-9]{6}|TESZT[0-9]*)$/i.test(value);
@@ -46,6 +47,24 @@ export class Experiment {
   }
   rows(query, ...args) { return this.sql.exec(query, ...args).toArray(); }
   one(query, ...args) { return this.rows(query, ...args)[0]; }
+  async newShortLink() {
+    while (true) {
+      const code = shortSecret(), codeHash = await hash(code);
+      if (!this.one('SELECT code_hash FROM study_links WHERE code_hash=?',codeHash)) return {code,codeHash};
+    }
+  }
+  async findStudy(body, activeOnly = false) {
+    let study;
+    if (body.linkCode !== undefined) {
+      if (typeof body.linkCode !== 'string' || !/^[A-Za-z0-9_-]{16}$/.test(body.linkCode)) fail('Érvénytelen adatfelvételi hivatkozás.',403);
+      study = this.one('SELECT s.* FROM studies s JOIN study_links l ON l.study_id=s.id WHERE l.code_hash=?',await hash(body.linkCode));
+    } else {
+      if (!text(body.studyId,1,80) || !text(body.joinCode,16,128)) fail('Kérjük, a kurzushoz kapott kísérleti hivatkozást nyissa meg.',403);
+      study = this.one('SELECT * FROM studies WHERE id=? AND join_hash=?',body.studyId,await hash(body.joinCode));
+    }
+    if (!study || (activeOnly && !study.active)) fail('Érvénytelen vagy lezárt adatfelvételi hivatkozás.',403);
+    return study;
+  }
   state(session) {
     const history = this.rows('SELECT * FROM assignments WHERE session_id=? ORDER BY ordinal', session.id);
     const current = history.find(x => !x.completed_at);
@@ -90,9 +109,7 @@ export class Experiment {
         return await this.admin(path, body);
       }
       if (path === '/entry-info' || path === '/participants/enter') {
-        if (!text(body.studyId,1,80) || !text(body.joinCode,16,128)) fail('Kérjük, a kurzushoz kapott kísérleti hivatkozást nyissa meg.',403);
-        const study = this.one('SELECT * FROM studies WHERE id=? AND join_hash=?',body.studyId,await hash(body.joinCode));
-        if (!study) fail('Érvénytelen adatfelvételi hivatkozás.',403);
+        const study = await this.findStudy(body);
         const publicStudy = {id:study.id,name:study.name,consentUrl:study.consent_url,consentVersion:study.consent_version};
         if (path === '/entry-info') return json(publicStudy);
         if (!validNeptun(body.neptun) || !/^[0-9a-f]{64}$/.test(body.token||'')) fail('Kérjük, ellenőrizze a Neptun-kódot.');
@@ -110,9 +127,7 @@ export class Experiment {
         });
       }
       if (path === '/join-info' || path === '/sessions') {
-        if (!text(body.studyId, 1, 80) || !text(body.joinCode, 16, 128)) fail('Invalid study link', 403);
-        const study = this.one('SELECT * FROM studies WHERE id=? AND join_hash=? AND active=1', body.studyId, await hash(body.joinCode));
-        if (!study) fail('The study link is invalid or closed', 403);
+        const study = await this.findStudy(body,true);
         if (path === '/join-info') return json({ name: study.name, consentUrl: study.consent_url, consentVersion: study.consent_version });
         const d = body.demographics;
         if (!d || !['male', 'female', 'other', 'undisclosed'].includes(d.gender) ||
@@ -184,6 +199,13 @@ export class Experiment {
   }
   async admin(path, body) {
     if (path === '/admin/list-studies') return json({studies:this.rows('SELECT id,name,active FROM studies ORDER BY rowid')});
+    if (path === '/admin/short-link') {
+      const study = this.one('SELECT id,name FROM studies WHERE id=?',body.studyId || '');
+      if (!study) fail('Study not found',404);
+      const link = await this.newShortLink();
+      this.sql.exec('INSERT INTO study_links VALUES (?,?)',link.codeHash,study.id);
+      return json({...study,shortCode:link.code},201);
+    }
     if (path === '/admin/reset-baseline') {
       return this.ctx.storage.transactionSync(() => {
         const counts = {
@@ -229,8 +251,12 @@ export class Experiment {
       let url; try { url = new URL(body.consentUrl); } catch { fail('Consent URL is required'); }
       if (url.protocol !== 'https:') fail('Consent URL must use HTTPS');
       const joinCode = secret(), id = crypto.randomUUID(), codeHash = await hash(joinCode);
-      this.sql.exec('INSERT INTO studies (id,name,join_hash,consent_url,consent_version) VALUES (?,?,?,?,?)', id, body.name.trim(), codeHash, url.href, body.consentVersion);
-      return json({ id, name: body.name, joinCode }, 201);
+      const link = await this.newShortLink();
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('INSERT INTO studies (id,name,join_hash,consent_url,consent_version) VALUES (?,?,?,?,?)', id, body.name.trim(), codeHash, url.href, body.consentVersion);
+        this.sql.exec('INSERT INTO study_links VALUES (?,?)',link.codeHash,id);
+      });
+      return json({ id, name: body.name.trim(), joinCode, shortCode:link.code }, 201);
     }
     if (path === '/admin/close-study') {
       this.sql.exec('UPDATE studies SET active=0 WHERE id=?', body.studyId);

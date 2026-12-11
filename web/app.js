@@ -2,7 +2,7 @@ const app=document.querySelector('#app'), network=document.querySelector('#netwo
 const help=document.querySelector('#help'), confirm=document.querySelector('#confirm');
 const apiBase=window.MRNGO_CONFIG?.apiBase?.replace(/\/$/,'');
 const fragment=new URLSearchParams(location.hash.slice(1));
-const route=fragment.get('study')?{studyId:fragment.get('study'),joinCode:fragment.get('join')}:{};
+const route=fragment.has('s')?{linkCode:fragment.get('s')}:fragment.get('study')?{studyId:fragment.get('study'),joinCode:fragment.get('join')}:{};
 const completedMessage='Te már résztvettél ebben a kísérletben. Nagyon köszönjük a segítséget!';
 let study,auth,state,neptun='',consented=false,busy=false,practiceFeatures=[],pendingFeature=null,lastTrial=null,opening=0;
 // Remove only this application's legacy saved state. No browser storage is written.
@@ -122,7 +122,7 @@ async function start(){
   view('entry');app.innerHTML='<section class="panel"><p>Betöltés…</p><p class="error" role="alert"></p><button id="retry">Újrapróbálás</button></section>';
   document.querySelector('#retry').onclick=()=>start().catch(message);
   if(!apiBase||(!apiBase.startsWith('https://')&&!['localhost','127.0.0.1'].includes(location.hostname)))throw new Error('Az adatfelvételi szerver még nincs beállítva.');
-  if(!route.studyId||!route.joinCode){
+  if(!route.linkCode&&(!route.studyId||!route.joinCode)){
     app.innerHTML='<section class="panel entry-panel"><h1>Fogalmak magyarázata</h1><p>Kérjük, a kurzushoz vagy adatfelvételhez kapott kísérleti hivatkozást nyissa meg.</p></section>';return;
   }
   study=await api('/entry-info',route,false);neptunScreen();

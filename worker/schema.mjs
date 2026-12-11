@@ -5,6 +5,9 @@ export function initialize(sql, concepts, mode) {
       id TEXT PRIMARY KEY, name TEXT NOT NULL, join_hash TEXT NOT NULL,
       consent_url TEXT NOT NULL, consent_version TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
     );
+    CREATE TABLE IF NOT EXISTS study_links (
+      code_hash TEXT PRIMARY KEY, study_id TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS concepts (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, subcategory TEXT NOT NULL,
       total INTEGER NOT NULL, male INTEGER NOT NULL, female INTEGER NOT NULL
