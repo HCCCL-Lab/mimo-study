@@ -28,7 +28,7 @@ try {
   if (!choices.length) throw new Error('None of the saved links matches a study on this server.');
 
   console.log('\nSaved studies (current server status):\n');
-  choices.forEach((study, index) => console.log(`${index + 1}. ${study.name} [${study.active ? 'OPEN' : 'CLOSED'}]\n   ${saved.get(study.id)}`));
+  choices.forEach((study, index) => console.log(`${index + 1}. ${study.name} [${study.active ? 'OPEN' : 'CLOSED'}; ${study.identifier_type === 'jelige' ? 'Jelige' : 'Neptun'}]\n   ${saved.get(study.id)}`));
   console.log('\nClosing stops NEW enrollment. Existing participants can still finish.\n0. Cancel\n');
   terminal = createInterface({ input: process.stdin, output: process.stdout });
   const answer = (await terminal.question('Number of the study to close: ')).trim();

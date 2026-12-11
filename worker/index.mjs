@@ -47,6 +47,22 @@ export class Experiment {
   }
   rows(query, ...args) { return this.sql.exec(query, ...args).toArray(); }
   one(query, ...args) { return this.rows(query, ...args)[0]; }
+  participantCode(body, study) {
+    const value = body.participantCode ?? body.neptun;
+    if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/.test(value)) fail('Kérjük, ellenőrizze az azonosítót.');
+    const code = value.normalize('NFC').trim().replace(/\s+/g,' ').toUpperCase();
+    if (study.identifier_type === 'jelige') {
+      if (code.length < 3 || code.length > 80) fail('Kérjük, válasszon 3–80 karakter hosszú jeligét.');
+    } else if (!validNeptun(code)) fail('Kérjük, ellenőrizze a Neptun-kódot.');
+    return code;
+  }
+  participantScope(study, code) {
+    // Neptun codes identify one person across Neptun studies. Chosen nicknames
+    // are unique only within their study and never collide with Neptun records.
+    return study.identifier_type === 'jelige'
+      ? {where:'neptun=? AND study_id=?',args:[code,study.id]}
+      : {where:"neptun=? AND study_id IN (SELECT id FROM studies WHERE identifier_type='neptun')",args:[code]};
+  }
   async newShortLink() {
     while (true) {
       const code = shortSecret(), codeHash = await hash(code);
@@ -110,13 +126,14 @@ export class Experiment {
       }
       if (path === '/entry-info' || path === '/participants/enter') {
         const study = await this.findStudy(body);
-        const publicStudy = {id:study.id,name:study.name,consentUrl:study.consent_url,consentVersion:study.consent_version};
+        const publicStudy = {id:study.id,name:study.name,consentUrl:study.consent_url,consentVersion:study.consent_version,identifierType:study.identifier_type};
         if (path === '/entry-info') return json(publicStudy);
-        if (!validNeptun(body.neptun) || !/^[0-9a-f]{64}$/.test(body.token||'')) fail('Kérjük, ellenőrizze a Neptun-kódot.');
-        const tokenHash = await hash(body.token), code = body.neptun.toUpperCase();
+        const code = this.participantCode(body,study), scope = this.participantScope(study,code);
+        if (!/^[0-9a-f]{64}$/.test(body.token||'')) fail('Invalid session credentials');
+        const tokenHash = await hash(body.token);
         return this.ctx.storage.transactionSync(() => {
-          if (this.one('SELECT id FROM sessions WHERE neptun=? AND completed_at IS NOT NULL',code)) return json({status:'completed',message:ALREADY_COMPLETED});
-          const existing = this.one('SELECT * FROM sessions WHERE neptun=? AND completed_at IS NULL AND abandoned_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1',code);
+          if (this.one(`SELECT id FROM sessions WHERE ${scope.where} AND completed_at IS NOT NULL`,...scope.args)) return json({status:'completed',message:ALREADY_COMPLETED});
+          const existing = this.one(`SELECT * FROM sessions WHERE ${scope.where} AND completed_at IS NULL AND abandoned_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1`,...scope.args);
           if (existing) {
             if (existing.study_id !== study.id) fail('A megkezdett részvétel folytatásához az eredeti kurzus hivatkozását nyissa meg.',409);
             this.sql.exec('UPDATE sessions SET token_hash=? WHERE id=?',tokenHash,existing.id);
@@ -130,11 +147,11 @@ export class Experiment {
         const study = await this.findStudy(body,true);
         if (path === '/join-info') return json({ name: study.name, consentUrl: study.consent_url, consentVersion: study.consent_version });
         const d = body.demographics;
+        const code = this.participantCode(body,study), scope = this.participantScope(study,code);
         if (!d || !['male', 'female', 'other', 'undisclosed'].includes(d.gender) ||
           !Number.isInteger(d.age) || d.age < 18 || d.age > 110 ||
           !Number.isInteger(d.schooling) || d.schooling < 0 || d.schooling > 50 ||
           !['native', 'second', 'no'].includes(d.hungarian) || !['yes', 'no'].includes(d.sni) ||
-          !validNeptun(body.neptun) ||
           body.consent !== true || body.consentVersion !== study.consent_version) fail('Please check demographics and consent');
         if (!uuid(body.sessionId) || !/^[0-9a-f]{64}$/.test(body.token || '')) fail('Invalid session credentials');
         const tokenHash = await hash(body.token);
@@ -145,10 +162,10 @@ export class Experiment {
             if (previous.token_hash !== tokenHash || previous.study_id !== study.id || previous.abandoned_at) fail('Session conflict', 409);
             return json(this.state(previous));
           }
-          if (this.one('SELECT id FROM sessions WHERE neptun=? AND completed_at IS NOT NULL',body.neptun.toUpperCase())) fail(ALREADY_COMPLETED,409);
-          if (this.one('SELECT id FROM sessions WHERE neptun=? AND abandoned_at IS NULL',body.neptun.toUpperCase())) fail('Ezzel a Neptun-kóddal már van megkezdett részvétel. Adja meg újra a kezdőoldalon.',409);
-          if (this.one('SELECT id FROM sessions WHERE study_id=? AND neptun=?',study.id,body.neptun.toUpperCase())) fail('A korábbi részvételt a kutató lezárta. Kérje a kutató segítségét.',409);
-          this.sql.exec('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,NULL,NULL)', body.sessionId, study.id, body.neptun.toUpperCase(), tokenHash, JSON.stringify(normalized), d.gender, study.consent_version, now());
+          if (this.one(`SELECT id FROM sessions WHERE ${scope.where} AND completed_at IS NOT NULL`,...scope.args)) fail(ALREADY_COMPLETED,409);
+          if (this.one(`SELECT id FROM sessions WHERE ${scope.where} AND abandoned_at IS NULL`,...scope.args)) fail('Ezzel az azonosítóval már van megkezdett részvétel. Adja meg újra a kezdőoldalon.',409);
+          if (this.one('SELECT id FROM sessions WHERE study_id=? AND neptun=?',study.id,code)) fail('A korábbi részvételt a kutató lezárta. Kérje a kutató segítségét.',409);
+          this.sql.exec('INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,NULL,NULL)', body.sessionId, study.id, code, tokenHash, JSON.stringify(normalized), d.gender, study.consent_version, now());
           const session = this.one('SELECT * FROM sessions WHERE id=?', body.sessionId);
           if (body.flowVersion === 'pavlovia-v2') this.sql.exec('INSERT INTO session_progress VALUES (?,?)',session.id,'instruction');
           else this.next(session);
@@ -198,7 +215,7 @@ export class Experiment {
     } catch (e) { return json({ error: e.status ? e.message : 'Internal server error' }, e.status || 500); }
   }
   async admin(path, body) {
-    if (path === '/admin/list-studies') return json({studies:this.rows('SELECT id,name,active FROM studies ORDER BY rowid')});
+    if (path === '/admin/list-studies') return json({studies:this.rows('SELECT id,name,active,identifier_type FROM studies ORDER BY rowid')});
     if (path === '/admin/short-link') {
       const study = this.one('SELECT id,name FROM studies WHERE id=?',body.studyId || '');
       if (!study) fail('Study not found',404);
@@ -228,7 +245,7 @@ export class Experiment {
       const scope = 'neptun';
       if (body.scope && body.scope !== scope) fail('Only Neptun-code test cleanup is supported');
       return this.ctx.storage.transactionSync(() => {
-        const condition = "LOWER(SUBSTR(s.neptun,1,5))='teszt' AND SUBSTR(s.neptun,6) NOT GLOB '*[^0-9]*'";
+        const condition = "t.identifier_type='neptun' AND LOWER(SUBSTR(s.neptun,1,5))='teszt' AND SUBSTR(s.neptun,6) NOT GLOB '*[^0-9]*'";
         const targets = `SELECT s.id FROM sessions s JOIN studies t ON t.id=s.study_id WHERE ${condition}`;
         const ids = this.rows(targets).map(x => x.id).sort();
         const assignments = this.one(`SELECT COUNT(*) AS n FROM assignments WHERE session_id IN (${targets})`).n;
@@ -247,16 +264,18 @@ export class Experiment {
       });
     }
     if (path === '/admin/studies') {
+      const identifierType = body.identifierType ?? 'neptun';
+      if (!['neptun','jelige'].includes(identifierType)) fail('Identifier type must be neptun or jelige');
       if (!text(body.name, 1, 120) || !text(body.consentVersion, 1, 80)) fail('Name and consent version are required');
       let url; try { url = new URL(body.consentUrl); } catch { fail('Consent URL is required'); }
       if (url.protocol !== 'https:') fail('Consent URL must use HTTPS');
       const joinCode = secret(), id = crypto.randomUUID(), codeHash = await hash(joinCode);
       const link = await this.newShortLink();
       this.ctx.storage.transactionSync(() => {
-        this.sql.exec('INSERT INTO studies (id,name,join_hash,consent_url,consent_version) VALUES (?,?,?,?,?)', id, body.name.trim(), codeHash, url.href, body.consentVersion);
+        this.sql.exec('INSERT INTO studies (id,name,join_hash,consent_url,consent_version,identifier_type) VALUES (?,?,?,?,?,?)', id, body.name.trim(), codeHash, url.href, body.consentVersion,identifierType);
         this.sql.exec('INSERT INTO study_links VALUES (?,?)',link.codeHash,id);
       });
-      return json({ id, name: body.name.trim(), joinCode, shortCode:link.code }, 201);
+      return json({ id, name: body.name.trim(), joinCode, shortCode:link.code, identifierType }, 201);
     }
     if (path === '/admin/close-study') {
       this.sql.exec('UPDATE studies SET active=0 WHERE id=?', body.studyId);
@@ -268,15 +287,15 @@ export class Experiment {
     }
     if (path === '/admin/stats') return json({
       seedMode: this.one("SELECT value FROM metadata WHERE key='seed_mode'").value,
-      studies: this.rows('SELECT id,name,active FROM studies'),
+      studies: this.rows('SELECT id,name,active,identifier_type FROM studies'),
       sessions: this.rows('SELECT id,study_id,created_at,completed_at,abandoned_at FROM sessions'),
       concepts: this.rows('SELECT * FROM concepts'),
       overflowAssignments: this.one('SELECT COUNT(*) AS n FROM assignments WHERE overflow=1').n
     });
     if (path === '/admin/export') return json({
       exportedAt: now(), seedMode: this.one("SELECT value FROM metadata WHERE key='seed_mode'").value,
-      studies: this.rows('SELECT id,name,active FROM studies'),
-      sessions: this.rows("SELECT s.id,s.study_id,s.neptun,s.demographics,s.consent_version,s.created_at,s.completed_at,s.abandoned_at,COALESCE(p.stage,'experiment') AS stage FROM sessions s LEFT JOIN session_progress p ON p.session_id=s.id"),
+      studies: this.rows('SELECT id,name,active,identifier_type FROM studies'),
+      sessions: this.rows("SELECT s.id,s.study_id,s.neptun AS participant_code,t.identifier_type,CASE WHEN t.identifier_type='neptun' THEN s.neptun ELSE NULL END AS neptun,s.demographics,s.consent_version,s.created_at,s.completed_at,s.abandoned_at,COALESCE(p.stage,'experiment') AS stage FROM sessions s JOIN studies t ON t.id=s.study_id LEFT JOIN session_progress p ON p.session_id=s.id"),
       assignments: this.rows('SELECT a.*,c.name FROM assignments a JOIN concepts c ON c.id=a.concept_id'),
       features: this.rows('SELECT * FROM features'), concepts: this.rows('SELECT * FROM concepts')
     });

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, parseEnv } from 'node:util';
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
   api: {type:'string'}, name:{type:'string'}, consent:{type:'string'}, version:{type:'string'}, 'consent-version':{type:'string'},
-  site:{type:'string'}, output:{type:'string'}, session:{type:'string'}, study:{type:'string'}, confirm:{type:'string'}
+  site:{type:'string'}, output:{type:'string'}, session:{type:'string'}, study:{type:'string'}, confirm:{type:'string'}, identifier:{type:'string'}
 }});
 const command = positionals[0];
 values.api ||= 'https://mrngo-adult-api.mrngo-adult.workers.dev';
@@ -16,6 +16,7 @@ if (!['create-study','shorten-study','list-studies','stats','export','abandon','
   process.exit(1);
 }
 if (command === 'create-study' || command === 'shorten-study') {
+  if (command === 'create-study' && values.identifier && !['neptun','jelige'].includes(values.identifier)) throw new Error('Use --identifier neptun or --identifier jelige.');
   if (command === 'create-study' && !values.name?.trim()) throw new Error('Add --name with the course or recruitment group name.');
   if (command === 'shorten-study' && !values.study) throw new Error('Add --study with the existing study ID.');
   const site = new URL(values.site);
@@ -50,7 +51,7 @@ let result;
 if (command === 'reset-baseline') {
   result = await request('reset-baseline',{});
   if (values.confirm === 'RESET TO BASELINE') result = await request('reset-baseline',{confirm:values.confirm,expectedCounts:result.counts});
-} else result = await request(paths[command],{name:values.name,consentUrl:values.consent,consentVersion:values['consent-version'],sessionId:values.session,studyId:values.study});
+} else result = await request(paths[command],{name:values.name,consentUrl:values.consent,consentVersion:values['consent-version'],sessionId:values.session,studyId:values.study,identifierType:values.identifier || 'neptun'});
 if (command === 'create-study' || command === 'shorten-study') {
   if (/^[A-Za-z0-9_-]{16}$/.test(result.shortCode || '')) result.participantLink = `${values.site}#s=${result.shortCode}`;
   else if (result.joinCode) result.participantLink = `${values.site}#${new URLSearchParams({study:result.id,join:result.joinCode})}`;
@@ -60,4 +61,5 @@ if (values.output) {
   fs.writeFileSync(values.output, JSON.stringify(result,null,2)+'\n', { flag:'wx' });
   console.log(`Saved ${path.resolve(values.output)}`);
   if (result.participantLink) console.log(`\n${result.name}\n${result.participantLink}\nShare this complete link with participants. Keep the part after #.`);
+  if (result.identifierType) console.log(`Participant identifier: ${result.identifierType === 'jelige' ? 'Jelige' : 'Neptun code'}`);
 } else console.log(JSON.stringify(result,null,2));

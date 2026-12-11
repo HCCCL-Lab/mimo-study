@@ -33,6 +33,10 @@ export function initialize(sql, concepts, mode) {
     CREATE INDEX IF NOT EXISTS open_assignment_concept ON assignments(concept_id) WHERE completed_at IS NULL;
     CREATE TABLE IF NOT EXISTS session_progress (session_id TEXT PRIMARY KEY, stage TEXT NOT NULL);
   `);
+  if (!sql.exec("SELECT value FROM metadata WHERE key='study_identifier_v1'").toArray().length) {
+    sql.exec("ALTER TABLE studies ADD COLUMN identifier_type TEXT NOT NULL DEFAULT 'neptun'");
+    sql.exec("INSERT INTO metadata VALUES ('study_identifier_v1','1')");
+  }
   if (!sql.exec("SELECT value FROM metadata WHERE key='seed_mode'").toArray().length) {
     if (!['zero', 'completed'].includes(mode)) throw new Error('SEED_MODE must be zero or completed');
     for (const c of concepts) {

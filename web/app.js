@@ -4,7 +4,7 @@ const apiBase=window.MRNGO_CONFIG?.apiBase?.replace(/\/$/,'');
 const fragment=new URLSearchParams(location.hash.slice(1));
 const route=fragment.has('s')?{linkCode:fragment.get('s')}:fragment.get('study')?{studyId:fragment.get('study'),joinCode:fragment.get('join')}:{};
 const completedMessage='Te már résztvettél ebben a kísérletben. Nagyon köszönjük a segítséget!';
-let study,auth,state,neptun='',consented=false,busy=false,practiceFeatures=[],pendingFeature=null,lastTrial=null,opening=0;
+let study,auth,state,participantCode='',consented=false,busy=false,practiceFeatures=[],pendingFeature=null,lastTrial=null,opening=0;
 // Remove only this application's legacy saved state. No browser storage is written.
 try{for(const storage of [localStorage,sessionStorage])for(const key of Object.keys(storage))if(key.startsWith('mrngo-'))storage.removeItem(key);}catch{}
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -27,7 +27,7 @@ async function action(fn){
   if(busy)return;const actionOpening=opening;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);
   try{await fn();}catch(error){
     if(actionOpening!==opening||error.name==='StaleOpening')return;
-    if(error.status===401){auth=null;state=null;neptunScreen('A részvételt egy másik megnyitásban folytatta, vagy a kutató törölte. Kérjük, adja meg újra a Neptun-kódot.');}
+    if(error.status===401){auth=null;state=null;identifierScreen('A részvételt egy másik megnyitásban folytatta, vagy a kutató törölte. Kérjük, adja meg újra az azonosítóját.');}
     else{message(error);if(document.querySelector('#demography-frame'))document.querySelector('#demography-frame').contentWindow.postMessage({type:'demographics-error',message:error.message},location.origin);}
   }finally{if(actionOpening===opening){busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=b.dataset.locked==='true');if(confirm.open)document.querySelector('#edit').focus();}}
 }
@@ -35,13 +35,14 @@ function scene(text,label,next,withMimo=false){
   view('scene');app.innerHTML=`<section class="scene-screen"><div class="scene-content">${withMimo?'<img class="scene-mimo" src="./assets/mimo-frontal.png" alt="M.I.M.O.">':''}${text.split('\n\n').map(p=>`<p>${escape(p).replaceAll('\n','<br>')}</p>`).join('')}<button id="scene-next">${escape(label)}</button><p class="error" role="alert"></p></div></section>`;
   document.querySelector('#scene-next').onclick=()=>action(next);
 }
-function neptunScreen(error=''){
-  auth=null;state=null;neptun='';consented=false;practiceFeatures=[];pendingFeature=null;lastTrial=null;
+function identifierScreen(error=''){
+  auth=null;state=null;participantCode='';consented=false;practiceFeatures=[];pendingFeature=null;lastTrial=null;
+  const isAlias=study.identifierType==='jelige';
   view('entry');confirm.close();help.close();network.textContent='';
-  app.innerHTML=`<section class="panel entry-panel"><img class="mimo" src="./assets/mimo-frontal.png" alt="M.I.M.O."><h1>Fogalmak magyarázata</h1><form id="neptun-form" autocomplete="off"><label for="neptun">Kérjük, adja meg a Neptun-kódját.</label><input id="neptun" name="neptun" autocomplete="off" autocapitalize="characters" spellcheck="false" required minlength="5" maxlength="80" pattern="(?:[A-Za-z0-9]{6}|[Tt][Ee][Ss][Zz][Tt][0-9]*)"><p class="muted">Ha már megkezdte a kísérletet, ugyanazzal a kóddal folytathatja.</p><button type="submit">Folytatás</button><p class="error" role="alert">${escape(error)}</p></form></section>`;
+  app.innerHTML=`<section class="panel entry-panel"><img class="mimo" src="./assets/mimo-frontal.png" alt="M.I.M.O."><h1>Fogalmak magyarázata</h1><form id="identifier-form" autocomplete="off"><label for="participant-code">${isAlias?'Kérjük, válasszon egy jeligét.':'Kérjük, adja meg a Neptun-kódját.'}</label><input id="participant-code" name="participantCode" aria-label="${isAlias?'Jelige':'Neptun-kód'}" autocomplete="off" autocapitalize="${isAlias?'off':'characters'}" spellcheck="false" required minlength="${isAlias?3:5}" maxlength="80" ${isAlias?'':'pattern="(?:[A-Za-z0-9]{6}|[Tt][Ee][Ss][Zz][Tt][0-9]*)"'}><p class="muted">${isAlias?'Válasszon egy megjegyezhető, egyedi jeligét (3–80 karakter), amely nem tartalmazza a nevét vagy Neptun-kódját. Jegyezze meg: a folytatáshoz ugyanazt a jeligét kell megadnia.':'Ha már megkezdte a kísérletet, ugyanazzal a kóddal folytathatja.'}</p><button type="submit">Folytatás</button><p class="error" role="alert">${escape(error)}</p></form></section>`;
   document.querySelector('form').onsubmit=e=>{e.preventDefault();action(async()=>{
-    neptun=new FormData(e.target).get('neptun').trim().toUpperCase();auth={token:token(),sessionId:crypto.randomUUID()};
-    const result=await api('/participants/enter',{...route,neptun,token:auth.token},false);
+    participantCode=new FormData(e.target).get('participantCode').trim();auth={token:token(),sessionId:crypto.randomUUID()};
+    const result=await api('/participants/enter',{...route,participantCode,token:auth.token},false);
     if(result.status==='completed'){auth=null;renderCompleted();return;}
     if(result.status==='resume'){state=result.state;renderStage();return;}
     study=result.study;consented=false;welcome();
@@ -59,12 +60,12 @@ async function advance(stage){state=await api('/stage',{stage});renderStage();}
 function renderStage(){
   if(state.done){renderCompleted();return;}
   switch(state.stage){
-    case 'instruction':scene('A M.I.M.O. (Mesterséges Intelligencia a Magyarázatok Oktatásához) egy mesterséges intelligencia, amelynek célja, hogy emberi módon tudjon magyarázni, tanítani. Hogy ezt megtanulhassa, emberi gondolkodásmintákra és példákra van szüksége. Kísérletünkben arra kérjük, segítsen M.I.M.O.-nak, hogy jobban megértse, milyen jellemzőkkel írnak le egy-egy fogalmat az emberek.\n\nMinden bemutatott fogalomhoz kérjük, soroljon fel legalább 10 jellemzőt, amelyek Ön szerint kifejezik vagy leírják azt a fogalmat. Ha nincs ötlete, M.I.M.O. fejére bökve megnézheti segítő kérdéseit. Lehetősége van 10-nél több jellemzőt is felsorolni. Kérjük próbáljon értelmes mondatokban, felsorolásszerűen fogalmazni, ügyeljen a központozásra és az ékezetek használatára!\n\nÖsszesen 10 fogalom magyarázatára kérjük. Minden beküldött választ azonnal mentünk. Ha később ugyanazzal a Neptun-kóddal megnyitja a kísérletet, folytathatja a megkezdett részvételt.\n\nNincs helyes vagy helytelen válasz – a lényeg az, hogy M.I.M.O. megismerje, mit jelentenek a fogalmak. Kérjük kattintson a lenti gombra a folytatáshoz.','Folytatás',()=>advance('tutorial-intro'));break;
+    case 'instruction':scene('A M.I.M.O. (Mesterséges Intelligencia a Magyarázatok Oktatásához) egy mesterséges intelligencia, amelynek célja, hogy emberi módon tudjon magyarázni, tanítani. Hogy ezt megtanulhassa, emberi gondolkodásmintákra és példákra van szüksége. Kísérletünkben arra kérjük, segítsen M.I.M.O.-nak, hogy jobban megértse, milyen jellemzőkkel írnak le egy-egy fogalmat az emberek.\n\nMinden bemutatott fogalomhoz kérjük, soroljon fel legalább 10 jellemzőt, amelyek Ön szerint kifejezik vagy leírják azt a fogalmat. Ha nincs ötlete, M.I.M.O. fejére bökve megnézheti segítő kérdéseit. Lehetősége van 10-nél több jellemzőt is felsorolni. Kérjük próbáljon értelmes mondatokban, felsorolásszerűen fogalmazni, ügyeljen a központozásra és az ékezetek használatára!\n\nÖsszesen 10 fogalom magyarázatára kérjük. Minden beküldött választ azonnal mentünk. Ha később ugyanazzal az azonosítóval megnyitja a kísérletet, folytathatja a megkezdett részvételt.\n\nNincs helyes vagy helytelen válasz – a lényeg az, hogy M.I.M.O. megismerje, mit jelentenek a fogalmak. Kérjük kattintson a lenti gombra a folytatáshoz.','Folytatás',()=>advance('tutorial-intro'));break;
     case 'tutorial-intro':scene('Elsőként egy rövid videót fog látni arról, hogyan működik a feladat, kérjük figyelmesen nézze végig.','Indít',()=>advance('video'));break;
     case 'video':tutorial();break;
     case 'practice-intro':scene('Most egy gyakorlás következik. Ne feledje, használhatja a segítő kérdéseket, M.I.M.O. fejére kattintva.','Lássuk M.I.M.O.-t!',()=>advance('practice'));break;
     case 'practice':renderTrial(true);break;
-    case 'start-experiment':scene('Vége a gyakorlásnak! Innen kezdődik a kísérlet. Ez körülbelül 20–30 percet vehet igénybe. A beküldött válaszokat mentjük, és ugyanazzal a Neptun-kóddal később is folytathatja.','Indít',()=>advance('experiment'));break;
+    case 'start-experiment':scene('Vége a gyakorlásnak! Innen kezdődik a kísérlet. Ez körülbelül 20–30 percet vehet igénybe. A beküldött válaszokat mentjük, és ugyanazzal az azonosítóval később is folytathatja.','Indít',()=>advance('experiment'));break;
     default:renderTrial(false);
   }
 }
@@ -84,7 +85,7 @@ window.addEventListener('message',event=>{
   if(event.data?.type==='demographics-height'&&Number.isFinite(event.data.height)){const height=Math.max(400,Math.min(event.data.height,10000));if(Math.abs(form.getBoundingClientRect().height-height)>1)form.style.height=height+'px';return;}
   if(event.data?.type==='adult-demographics')action(async()=>{
     if(!consented)throw new Error('Kérjük, előbb fogadja el a beleegyező nyilatkozatot.');
-    state=await api('/sessions',{...route,neptun,sessionId:auth.sessionId,token:auth.token,demographics:event.data.demographics,consent:true,consentVersion:study.consentVersion,flowVersion:'pavlovia-v2'},false);
+    state=await api('/sessions',{...route,participantCode,sessionId:auth.sessionId,token:auth.token,demographics:event.data.demographics,consent:true,consentVersion:study.consentVersion,flowVersion:'pavlovia-v2'},false);
     renderStage();
   });
 });
@@ -118,14 +119,14 @@ function renderTrial(practicing){
 }
 async function start(){
   opening++;busy=false;confirm.close();help.close();const previousVideo=document.querySelector('video');if(previousVideo){previousVideo.onended=null;previousVideo.pause();}
-  auth=null;state=null;neptun='';consented=false;practiceFeatures=[];pendingFeature=null;lastTrial=null;
+  auth=null;state=null;participantCode='';consented=false;practiceFeatures=[];pendingFeature=null;lastTrial=null;
   view('entry');app.innerHTML='<section class="panel"><p>Betöltés…</p><p class="error" role="alert"></p><button id="retry">Újrapróbálás</button></section>';
   document.querySelector('#retry').onclick=()=>start().catch(message);
   if(!apiBase||(!apiBase.startsWith('https://')&&!['localhost','127.0.0.1'].includes(location.hostname)))throw new Error('Az adatfelvételi szerver még nincs beállítva.');
   if(!route.linkCode&&(!route.studyId||!route.joinCode)){
     app.innerHTML='<section class="panel entry-panel"><h1>Fogalmak magyarázata</h1><p>Kérjük, a kurzushoz vagy adatfelvételhez kapott kísérleti hivatkozást nyissa meg.</p></section>';return;
   }
-  study=await api('/entry-info',route,false);neptunScreen();
+  study=await api('/entry-info',route,false);identifierScreen();
 }
 window.addEventListener('pageshow',e=>{if(e.persisted)start().catch(message);});
 window.addEventListener('offline',()=>{network.textContent='Nincs internetkapcsolat. A még nem visszaigazolt választ ne zárja be; a mentéshez próbálja újra a beküldést.';});
